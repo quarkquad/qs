@@ -42,7 +42,8 @@ class MultiBandDecoder {
   public:
     MultiBandDecoder(std::vector<BandSpec> spec);
 
-    // process performs the decoding.
+    // process performs the decoding. Buffers may be shorter or longer than the
+    // block size given to prepare.
     void process(juce::AudioBuffer<float> &buffer);
 
     // prepare sets the sample rate and expected block size.
@@ -52,6 +53,10 @@ class MultiBandDecoder {
     void reset();
 
   private:
+    // processBands decodes a buffer that fits within the bands' buffers.
+    void processBands(juce::AudioBuffer<float> &buffer);
+
+    int maxSamples = 256;
     dsp::HilbertTransform hilbertL, hilbertR;
     std::vector<std::unique_ptr<BandDecoder>> bands;
 };

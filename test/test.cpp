@@ -2,6 +2,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <complex>
 #include <juce_dsp/juce_dsp.h>
 #include <qs/qs.h>
 
@@ -259,6 +260,113 @@ TEST_CASE("decoder: dualband smoke") {
     CHECK(o[n - 1] != approx(0.0f));
 }
 
+// panned fills the first two channels with a tone that jumps between front left and front right. The movement keeps the
+// decoder's controllers busy, so any state corrupted between blocks shows up in the output.
+static AudioBuffer<float> panned(int samples) {
+    auto buffer = AudioBuffer<float>(4, samples);
+    buffer.clear();
+
+    std::vector<float> tone(vecst_f(samples));
+    sine(tone.data(), 1000.0f, samples);
+
+    for (auto i = 0; i < samples; ++i) {
+        const auto major = tone[vecst_f(i)];
+        const auto minor = major * qs::encode::coeff;
+        const auto left = (i / 1500) % 2 == 0;
+        buffer.setSample(0, i, left ? major : minor);
+        buffer.setSample(1, i, left ? minor : major);
+    }
+    return buffer;
+}
+
+// decodeInBlocks decodes the panned signal by feeding it to the decoder one block at a time.
+template <typename Decoder>
+static AudioBuffer<float> decodeInBlocks(Decoder &decoder, int samples, int preparedSize, int blockSize) {
+    auto buffer = panned(samples);
+    decoder.prepare(sampleRate, preparedSize);
+
+    for (auto start = 0; start < samples; start += blockSize) {
+        AudioBuffer<float> block(buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start,
+                                 jmin(blockSize, samples - start));
+        decoder.process(block);
+    }
+    return buffer;
+}
+
+static float maxDifference(const AudioBuffer<float> &a, const AudioBuffer<float> &b) {
+    auto difference = 0.0f;
+    for (auto channel = 0; channel < a.getNumChannels(); ++channel) {
+        for (auto i = 0; i < a.getNumSamples(); ++i) {
+            difference = jmax(difference, std::abs(a.getSample(channel, i) - b.getSample(channel, i)));
+        }
+    }
+    return difference;
+}
+
+// Hosts are free to send blocks that are shorter or longer than the size they prepared us for.
+static const std::vector<int> blockSizes = {1, 64, 500, 511, 512, 513, 1024, 1300, 6000};
+
+TEST_CASE("decoder: output is independent of block size") {
+    const int n = 6000;
+    const auto spec = qs::decode::Decoder::Spec{{20.0f, 20.0f}, 10.0f, 10.0f};
+
+    qs::decode::Decoder reference(spec);
+    const auto expected = decodeInBlocks(reference, n, n, n);
+    REQUIRE(expected.getMagnitude(0, n) > 0.5f);
+
+    for (auto blockSize : blockSizes) {
+        qs::decode::Decoder decoder(spec);
+        const auto actual = decodeInBlocks(decoder, n, 512, blockSize);
+
+        INFO("block size " << blockSize);
+        CHECK(maxDifference(actual, expected) < epsilon);
+    }
+}
+
+TEST_CASE("decoder: multiband output is independent of block size") {
+    const int n = 6000;
+
+    // script/coefficients/generate --stops 1000 --order 1
+    const std::vector<qs::decode::BandSpec> specs = {
+        {20.0f,
+         20.0f,
+         10.0f,
+         10.0f,
+         1.0f,
+         {0.061511768503621556, 0.061511768503621556, 0.0, 1.0, -0.8769764629927568, 0.0}},
+        {20.0f,
+         20.0f,
+         10.0f,
+         10.0f,
+         1.0f,
+         {0.9384882314963784, -0.9384882314963784, 0.0, 1.0, -0.8769764629927568, 0.0}},
+    };
+
+    qs::decode::MultiBandDecoder reference(specs);
+    const auto expected = decodeInBlocks(reference, n, n, n);
+    REQUIRE(expected.getMagnitude(0, n) > 0.5f);
+
+    for (auto blockSize : blockSizes) {
+        qs::decode::MultiBandDecoder decoder(specs);
+        const auto actual = decodeInBlocks(decoder, n, 512, blockSize);
+
+        INFO("block size " << blockSize);
+        CHECK(maxDifference(actual, expected) < epsilon);
+    }
+}
+
+TEST_CASE("decoder: prepared with an empty block size") {
+    const int n = 256;
+    const auto spec = qs::decode::Decoder::Spec{{20.0f, 20.0f}, 10.0f, 10.0f};
+
+    qs::decode::Decoder reference(spec);
+    const auto expected = decodeInBlocks(reference, n, n, n);
+
+    qs::decode::Decoder decoder(spec);
+    const auto actual = decodeInBlocks(decoder, n, 0, n);
+    CHECK(maxDifference(actual, expected) < epsilon);
+}
+
 static float normalize(float v, float max) { return juce::jmap(v, 0.0f, juce::jmax(max, 1e-5f), 0.0f, 1.0f); }
 
 static juce::Range<float> forwardFFT(float *inOut) {
@@ -325,7 +433,9 @@ TEST_CASE("encoder -> decoder: different frequencies in each channel") {
 TEST_CASE("hilbert transform: phase coherence") {
     using juce::dsp::Complex;
 
-    auto hilbertTransform = [&](float frequency) {
+    // Measures the phase of the imaginary component relative to the real component. Returns the range, in degrees, that
+    // the phase covers over the length of the buffer.
+    auto phaseRange = [&](float frequency) {
         // Channel layout:
         // 0: input
         // 1: HT(input).real
@@ -338,6 +448,7 @@ TEST_CASE("hilbert transform: phase coherence") {
 
         // Calculate analytical signal of the input.
         qs::dsp::HilbertTransform ht;
+        ht.prepare(sampleRate);
         ht.process(buffer, 1, 2, 0);
         juce::HeapBlock<Complex<float>> originalComplex(fftSize);
         for (auto i = 0; i < fftSize; ++i) {
@@ -387,15 +498,57 @@ TEST_CASE("hilbert transform: phase coherence") {
             max = jmax(max, phaseDegrees);
         }
 
-        return std::abs(max - min);
+        return juce::Range<float>(min, max);
     };
 
-    CHECK(hilbertTransform(400.0f) < 1.0f);
-    CHECK(hilbertTransform(1000.0f) < 1.0f);
-    CHECK(hilbertTransform(2000.0f) < 1.0f);
-    CHECK(hilbertTransform(5000.0f) < 1.0f);
-    CHECK(hilbertTransform(10000.0f) < 1.0f);
-    CHECK(hilbertTransform(15000.0f) < 2.0f);
+    // The phase should settle at -90 degrees and stay there. This can't tell which component is trailing, because the
+    // transform is measuring itself. The next test covers that.
+    auto checkPhase = [&](float frequency, float tolerance) {
+        const auto phase = phaseRange(frequency);
+
+        INFO("frequency " << frequency);
+        CHECK(phase.getStart() > -90.0f - tolerance);
+        CHECK(phase.getEnd() < -90.0f + tolerance);
+        CHECK(phase.getLength() < tolerance);
+    };
+
+    checkPhase(400.0f, 1.0f);
+    checkPhase(1000.0f, 1.0f);
+    checkPhase(2000.0f, 1.0f);
+    checkPhase(5000.0f, 1.0f);
+    checkPhase(10000.0f, 1.0f);
+    checkPhase(15000.0f, 2.0f);
+}
+
+// phaseOf measures the phase of a tone, in degrees, by comparing it to a complex sinusoid of the same frequency.
+static float phaseOf(const float *samples, float frequency, int start, int end) {
+    std::complex<double> sum;
+    for (auto i = start; i < end; ++i) {
+        const auto angle = 2.0 * M_PI * double(frequency) * i / double(sampleRate);
+        sum += double(samples[i]) * std::polar(1.0, -angle);
+    }
+    return float(std::arg(sum) * 180.0 / M_PI);
+}
+
+TEST_CASE("hilbert transform: imaginary trails real by 90 degrees") {
+    const auto n = int(sampleRate);
+
+    for (auto frequency : {100.0f, 1000.0f, 5000.0f, 10000.0f}) {
+        auto buffer = AudioBuffer<float>(3, n);
+        sine(buffer.getWritePointer(0), frequency, n);
+
+        qs::dsp::HilbertTransform ht;
+        ht.prepare(sampleRate);
+        ht.process(buffer, 1, 2, 0);
+
+        // Skip the first half of the buffer so the filters have time to settle.
+        const auto real = phaseOf(buffer.getReadPointer(1), frequency, n / 2, n);
+        const auto imag = phaseOf(buffer.getReadPointer(2), frequency, n / 2, n);
+        const auto difference = std::remainder(imag - real, 360.0f);
+
+        INFO("frequency " << frequency);
+        CHECK(difference == Catch::Approx(-90.0f).margin(0.5f));
+    }
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
