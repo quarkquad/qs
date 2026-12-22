@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 from scipy.signal import butter, lfilter, tf2sos
-from numpy import concatenate
+from numpy import concatenate, polymul
 
 def butter_lowpass(lowcut, fs, order=5):
     nyq = 0.5 * fs
@@ -21,6 +21,18 @@ def butter_bandpass(lowcut, highcut, fs, order=5):
     high = highcut / nyq
     b, a = butter(order, [low, high], btype='band')
     return b, a
+
+# The difference between two first-order lowpass filters is a bandpass that fits in
+# one second-order section. When neighboring bands share a stop their slopes cancel,
+# so the sum of all bands is flat. A Butterworth bandpass doesn't have this property.
+def flat_bandpass(lowcut, highcut, fs):
+    _, a_low = butter_lowpass(lowcut, fs, order=1)
+    _, a_high = butter_lowpass(highcut, fs, order=1)
+
+    # Subtracting the lowpass filters always leaves zeros at 0Hz and Nyquist, so only
+    # the gain needs to be calculated.
+    gain = 0.5 * (a_high[1] - a_low[1])
+    return [gain, 0.0, -gain], polymul(a_low, a_high)
 
 def c_array(list):
     final = ""
@@ -45,7 +57,10 @@ def run(order, sample_rate, stops):
 
     for i in range(1, len(stops)):
         start, stop = stops[i-1], stops[i]
-        b, a = butter_bandpass(start, stop, sample_rate, order=order)
+        if order == 1:
+            b, a = flat_bandpass(start, stop, sample_rate)
+        else:
+            b, a = butter_bandpass(start, stop, sample_rate, order=order)
         w, H = freqz(b, a, worN=num_samples)
         freq = w*sample_rate / (2*np.pi)
         ax.semilogx(freq, 20*np.log10(np.abs(H)+1e-20), label="%d-%d band" % (start, stop))
@@ -72,7 +87,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Coefficients for highpass filters.')
     parser.add_argument('--stops', metavar='STOPS', nargs='+', type=float, help='frequency stops')
     parser.add_argument('--sample-rate', metavar='SAMPLE_RATE', type=int, default=48000, help='sample rate')
-    parser.add_argument('--order', metavar='ORDER', type=int, help='filter order', default=2)
+    parser.add_argument('--order', metavar='ORDER', type=int, help='filter order (default: 1, which the MultiBandDecoder needs)', default=1)
     parser.add_argument('--plot', dest='plot', action='store_true', help='plot the response')
 
     args = parser.parse_args()

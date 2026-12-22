@@ -34,7 +34,7 @@ class PluginProcessor : public AudioProcessor {
   private:
     // Coefficients generated with:
     //
-    // $ script/coefficients/generate --stops 1000
+    // $ script/coefficients/generate --stops 1000 --order 1
     // 1000.0 [[0.061511768503621556, 0.061511768503621556, 0.0, 1.0, -0.8769764629927568, 0.0]]
     // 1000.0 [[0.9384882314963784, -0.9384882314963784, 0.0, 1.0, -0.8769764629927568, 0.0]]
     qs::decode::MultiBandDecoder decoder = {
