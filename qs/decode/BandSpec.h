@@ -39,6 +39,9 @@ struct BandSpec {
     // and the more sensitive the controller coefficients will be. Conversely, higher values allow more dynamic range
     // and make the controller coefficients less sensitive. Widths of less-than or equal-to zero
     // will result in a static decoder band.
+    //
+    // A single sound in one corner has a difference of 7.66dB. Using that as the width cancels the sound in the other
+    // channels. Higher values leave some of it behind.
     float lrWidthDB = 0.0f;
     float fbWidthDB = 0.0f;
 

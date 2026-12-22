@@ -1,5 +1,6 @@
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -119,6 +120,40 @@ TEST_CASE("envelope: attack and release follow the sample rate") {
     }
 }
 
+TEST_CASE("math: fastPow follows pow") {
+    // Every ratio the controller can see, for widths of 1dB to 24dB.
+    double worst = 0.0;
+    for (auto exponent : {7.66f, 2.0f, 1.0f, 0.77f, 0.32f}) {
+        for (auto dB = -240.0f; dB <= 240.0f; dB += 0.01f) {
+            const auto ratio = powf(10.0f, dB / 20.0f);
+            const auto expected = std::pow(static_cast<double>(ratio), static_cast<double>(exponent));
+
+            // The controller clamps everything outside of this range.
+            if (expected < 0.25 || expected > 4.0) {
+                continue;
+            }
+            const auto actual = static_cast<double>(qs::dsp::fastPow(ratio, exponent));
+            worst = std::max(worst, std::abs(actual / expected - 1.0));
+        }
+    }
+    CHECK(worst < 1e-6);
+
+    CHECK(qs::dsp::fastPow(1.0f, 1.0f) == 1.0f);
+    CHECK(qs::dsp::fastPow(1.0f, 1000.0f) == 1.0f);
+}
+
+TEST_CASE("math: fastPow stays finite outside of its range") {
+    for (auto exponent : {10.0f, 1000.0f, 1e9f}) {
+        const auto large = qs::dsp::fastPow(1e12f, exponent);
+        CHECK(std::isfinite(large));
+        CHECK(large > 1e30f);
+
+        const auto small = qs::dsp::fastPow(1e-12f, exponent);
+        CHECK(small > 0.0f);
+        CHECK(small < 1e-30f);
+    }
+}
+
 TEST_CASE("controller: a = b") {
     const int n = 2048;
     AudioBuffer<float> buffer = AudioBuffer<float>(2, n);
@@ -134,8 +169,8 @@ TEST_CASE("controller: a = b") {
     ctrl.prepare(sampleRate);
     ctrl.process(buffer);
 
-    CHECK(a[n - 1] == approx(0.5f));
-    CHECK(b[n - 1] == approx(0.5f));
+    CHECK(a[n - 1] == approx(0.2929f));
+    CHECK(b[n - 1] == approx(0.2929f));
 }
 
 TEST_CASE("controller: a > b") {
@@ -151,8 +186,8 @@ TEST_CASE("controller: a > b") {
     ctrl.prepare(sampleRate);
     ctrl.process(buffer);
 
-    CHECK(a[n - 1] == approx(0.625f));
-    CHECK(b[n - 1] == approx(0.375f));
+    CHECK(a[n - 1] == approx(0.4161f));
+    CHECK(b[n - 1] == approx(0.1940f));
 }
 
 TEST_CASE("controller: a < b") {
@@ -168,8 +203,8 @@ TEST_CASE("controller: a < b") {
     ctrl.prepare(sampleRate);
     ctrl.process(buffer);
 
-    CHECK(a[n - 1] == approx(0.375f));
-    CHECK(b[n - 1] == approx(0.625f));
+    CHECK(a[n - 1] == approx(0.1940f));
+    CHECK(b[n - 1] == approx(0.4161f));
 }
 
 TEST_CASE("controller: a < b (max)") {
@@ -459,8 +494,8 @@ static void addTone(AudioBuffer<float> &buffer, Totals totals, double frequency,
 
 // measure returns the level and phase of a tone in each output channel. It skips the first half of the buffer so the
 // filters and envelopes have time to settle. The all-pass filters delay every output by the same frequency-dependent
-// phase, so that's removed.
-static Quad measure(const AudioBuffer<float> &buffer, double frequency, double rate) {
+// phase, so that's removed. A sound passes through them once in the decoder and once in the encoder.
+static Quad measure(const AudioBuffer<float> &buffer, double frequency, double rate, int passes = 1) {
     const auto n = buffer.getNumSamples();
 
     auto delayed = AudioBuffer<float>(4, n);
@@ -469,7 +504,7 @@ static Quad measure(const AudioBuffer<float> &buffer, double frequency, double r
     qs::dsp::HilbertTransform ht;
     ht.prepare(float(rate));
     ht.process(delayed, 0, 1, 0);
-    const auto reference = phasorOf(delayed.getReadPointer(0), frequency, rate, n / 2, n);
+    const auto reference = std::pow(phasorOf(delayed.getReadPointer(0), frequency, rate, n / 2, n), passes);
 
     Quad out;
     for (auto channel = 0; channel < 4; ++channel) {
@@ -515,7 +550,7 @@ TEST_CASE("decoder: static output matches the QS decoding matrix") {
     // normalized differently.
     //
     // Both back channels are shifted by -90 degrees, which leaves back right inverted relative to back left.
-    const auto scale = 1.0 + std::sqrt(0.5);
+    const auto scale = std::sqrt(2.0);
     const auto major = scale;
     const auto cross = scale * leak;
 
@@ -525,6 +560,9 @@ TEST_CASE("decoder: static output matches the QS decoding matrix") {
     checkQuad(decodeTone(singleBand(0.0f, 0.0f), {0.0, 1.0}), {cross, major, j * cross, -j * major});
 }
 
+// cornerWidthDB is the difference between the inputs of both controllers when all of the sound comes from one corner.
+static const auto cornerWidthDB = 7.66f;
+
 TEST_CASE("decoder: steers toward the dominant direction") {
     struct Case {
         const char *name;
@@ -532,26 +570,52 @@ TEST_CASE("decoder: steers toward the dominant direction") {
         Quad expected;
     };
 
-    // A corner has a 7.66dB difference between the inputs of both controllers. With a width of 10dB that gives control
-    // coefficients of 0.883 and 0.117. The expected levels are the result of using those in the VariableMatrix
-    // equations. Adjacent channels are 18dB below the corner, compared to 3dB without steering.
-    //
-    // The control coefficients rest at the midpoint of their range, so center sources leak into the opposite pair at
-    // -15dB.
+    // A corner has a 7.66dB difference between the inputs of both controllers. With a width of the same size steering
+    // reaches its limits there, which leaves the sound in one channel. Center sounds only reach the limit of one
+    // controller and the other one rests, which leaves the sound in one pair of channels.
+    const auto corner = 2.0 * std::sqrt(2.0);
     const std::vector<Case> cases = {
-        {"front left", frontLeft, {2.634, 0.332, -0.332 * j, 0.0}},
-        {"front right", frontRight, {0.332, 2.634, 0.0, -0.332 * j}},
-        {"back left", backLeft, {0.332 * j, 0.0, 2.634, -0.332}},
-        {"back right", backRight, {0.0, -0.332 * j, 0.332, -2.634}},
-        {"front center", frontCenter, {3.414, 3.414, 0.586 * j, 0.586 * j}},
-        {"back center", backCenter, {-0.586 * j, 0.586 * j, 3.414, -3.414}},
-        {"left center", leftCenter, {2.317 + 1.097 * j, 0.649 - 0.766 * j, 2.317 - 1.097 * j, -0.649 - 0.766 * j}},
+        {"front left", frontLeft, {corner, 0.0, 0.0, 0.0}},
+        {"front right", frontRight, {0.0, corner, 0.0, 0.0}},
+        {"back left", backLeft, {0.0, 0.0, corner, 0.0}},
+        {"back right", backRight, {0.0, 0.0, 0.0, -corner}},
+        {"front center", frontCenter, {corner, corner, 0.0, 0.0}},
+        {"back center", backCenter, {0.0, 0.0, corner, -corner}},
+        {"left center", leftCenter, {2.242 + 0.586 * j, 0.586 - 0.586 * j, 2.242 - 0.586 * j, -0.586 - 0.586 * j}},
     };
 
     for (const auto &c : cases) {
         INFO(c.name);
-        checkQuad(decodeTone(singleBand(10.0f, 10.0f), c.totals), c.expected, 0.02);
+        checkQuad(decodeTone(singleBand(cornerWidthDB, cornerWidthDB), c.totals), c.expected, 0.02);
     }
+}
+
+TEST_CASE("decoder: sounds between two corners stay out of the opposite pair") {
+    // Move a sound from left to right in steps of 15 degrees.
+    for (auto step = 0; step <= 6; ++step) {
+        const auto angle = step * M_PI / 12.0;
+        const auto left = std::cos(angle);
+        const auto right = std::sin(angle);
+        const auto pan = [&](Totals a, Totals b) {
+            return Totals{left * a.left + right * b.left, left * a.right + right * b.right};
+        };
+        INFO("step " << step);
+
+        const auto front = decodeTone(singleBand(cornerWidthDB, cornerWidthDB), pan(frontLeft, frontRight));
+        CHECK(std::max(std::abs(front[0]), std::abs(front[1])) > 1.9);
+        CHECK(std::abs(front[2]) < 0.01);
+        CHECK(std::abs(front[3]) < 0.01);
+
+        const auto back = decodeTone(singleBand(cornerWidthDB, cornerWidthDB), pan(backLeft, backRight));
+        CHECK(std::abs(back[0]) < 0.01);
+        CHECK(std::abs(back[1]) < 0.01);
+        CHECK(std::max(std::abs(back[2]), std::abs(back[3])) > 1.9);
+    }
+}
+
+TEST_CASE("decoder: larger widths steer less") {
+    // A corner only gets part of the way to the limit, so some of it stays in the adjacent channels.
+    checkQuad(decodeTone(singleBand(10.0f, 10.0f), frontLeft), {2.455, 0.282, -0.282 * j, 0.0}, 0.02);
 }
 
 TEST_CASE("decoder: steering is independent of level") {
@@ -568,8 +632,8 @@ TEST_CASE("decoder: left/right and front/back widths are independent") {
     // Front left exercises both controllers, but they act on the front right leakage by different amounts.
     const auto leftRight = decodeTone(singleBand(10.0f, 0.0f), frontLeft);
     const auto frontBack = decodeTone(singleBand(0.0f, 10.0f), frontLeft);
-    CHECK(std::abs(leftRight[1]) == Catch::Approx(0.649).margin(0.02));
-    CHECK(std::abs(frontBack[1]) == Catch::Approx(1.097).margin(0.02));
+    CHECK(std::abs(leftRight[1]) == Catch::Approx(0.681).margin(0.02));
+    CHECK(std::abs(frontBack[1]) == Catch::Approx(0.772).margin(0.02));
 }
 
 TEST_CASE("decoder: multiband sums to the single band output") {
@@ -774,6 +838,38 @@ TEST_CASE("encoder -> decoder: different frequencies in each channel") {
         CHECK(ch[maxBin(ch)] == 1.0f);
         CHECK(ch[maxBins[vecst_f(i)]] == 1.0f);
         CHECK(maxBins[vecst_f(i)] == maxBin(ch));
+    }
+}
+
+TEST_CASE("encoder -> decoder: each corner keeps its level and phase") {
+    const auto rate = 48000.0;
+
+    // Back right is inverted relative to the other corners.
+    const auto corner = 2.0 * std::sqrt(2.0);
+    const std::array<double, 4> levels = {corner, corner, corner, -corner};
+
+    for (auto frequency : {100.0, 1000.0, 5000.0, 10000.0}) {
+        for (auto channel = 0; channel < 4; ++channel) {
+            auto buffer = AudioBuffer<float>(4, int(rate / 2.0));
+            buffer.clear();
+            for (auto i = 0; i < buffer.getNumSamples(); ++i) {
+                buffer.setSample(channel, i, float(std::cos(2.0 * M_PI * frequency * i / rate)));
+            }
+
+            qs::encode::Encoder encoder;
+            encoder.prepare(float(rate), 512);
+            encoder.process(buffer);
+
+            auto decoder = singleBand(cornerWidthDB, cornerWidthDB);
+            decoder.prepare(float(rate), 512);
+            decoder.process(buffer);
+
+            Quad expected = {};
+            expected[size_t(channel)] = levels[size_t(channel)];
+
+            INFO("frequency " << frequency << ", input channel " << channel);
+            checkQuad(measure(buffer, frequency, rate, 2), expected, 0.02);
+        }
     }
 }
 
