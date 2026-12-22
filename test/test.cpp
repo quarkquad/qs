@@ -494,8 +494,8 @@ static void addTone(AudioBuffer<float> &buffer, Totals totals, double frequency,
 
 // measure returns the level and phase of a tone in each output channel. It skips the first half of the buffer so the
 // filters and envelopes have time to settle. The all-pass filters delay every output by the same frequency-dependent
-// phase, so that's removed.
-static Quad measure(const AudioBuffer<float> &buffer, double frequency, double rate) {
+// phase, so that's removed. A sound passes through them once in the decoder and once in the encoder.
+static Quad measure(const AudioBuffer<float> &buffer, double frequency, double rate, int passes = 1) {
     const auto n = buffer.getNumSamples();
 
     auto delayed = AudioBuffer<float>(4, n);
@@ -504,7 +504,7 @@ static Quad measure(const AudioBuffer<float> &buffer, double frequency, double r
     qs::dsp::HilbertTransform ht;
     ht.prepare(float(rate));
     ht.process(delayed, 0, 1, 0);
-    const auto reference = phasorOf(delayed.getReadPointer(0), frequency, rate, n / 2, n);
+    const auto reference = std::pow(phasorOf(delayed.getReadPointer(0), frequency, rate, n / 2, n), passes);
 
     Quad out;
     for (auto channel = 0; channel < 4; ++channel) {
@@ -838,6 +838,38 @@ TEST_CASE("encoder -> decoder: different frequencies in each channel") {
         CHECK(ch[maxBin(ch)] == 1.0f);
         CHECK(ch[maxBins[vecst_f(i)]] == 1.0f);
         CHECK(maxBins[vecst_f(i)] == maxBin(ch));
+    }
+}
+
+TEST_CASE("encoder -> decoder: each corner keeps its level and phase") {
+    const auto rate = 48000.0;
+
+    // Back right is inverted relative to the other corners.
+    const auto corner = 2.0 * std::sqrt(2.0);
+    const std::array<double, 4> levels = {corner, corner, corner, -corner};
+
+    for (auto frequency : {100.0, 1000.0, 5000.0, 10000.0}) {
+        for (auto channel = 0; channel < 4; ++channel) {
+            auto buffer = AudioBuffer<float>(4, int(rate / 2.0));
+            buffer.clear();
+            for (auto i = 0; i < buffer.getNumSamples(); ++i) {
+                buffer.setSample(channel, i, float(std::cos(2.0 * M_PI * frequency * i / rate)));
+            }
+
+            qs::encode::Encoder encoder;
+            encoder.prepare(float(rate), 512);
+            encoder.process(buffer);
+
+            auto decoder = singleBand(cornerWidthDB, cornerWidthDB);
+            decoder.prepare(float(rate), 512);
+            decoder.process(buffer);
+
+            Quad expected = {};
+            expected[size_t(channel)] = levels[size_t(channel)];
+
+            INFO("frequency " << frequency << ", input channel " << channel);
+            checkQuad(measure(buffer, frequency, rate, 2), expected, 0.02);
+        }
     }
 }
 
