@@ -44,7 +44,8 @@ class VariableMatrix {
     VariableMatrix(dsp::EnvelopeTiming timing, float lrWidthDB, float fbWidthDB);
 
     // process decodes a stereo signal and writes it back as a quadraphonic
-    // signal.
+    // signal. Buffers may be shorter or longer than the block size given to
+    // prepare.
     void process(juce::AudioBuffer<float> &buffer);
 
     // prepare sets the sample rate and number of samples to be processed per
@@ -55,6 +56,9 @@ class VariableMatrix {
     void reset();
 
   private:
+    // processBlock decodes a buffer that fits within the control buffers.
+    void processBlock(juce::AudioBuffer<float> &buffer);
+
     Controller ctrlLR, ctrlFB;
     juce::AudioBuffer<float> bufferLR, bufferFB;
 };

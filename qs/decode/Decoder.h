@@ -46,7 +46,8 @@ class Decoder {
 
     Decoder(Spec spec);
 
-    // process performs the decoding.
+    // process performs the decoding. Buffers may be shorter or longer than the
+    // block size given to prepare.
     void process(juce::AudioBuffer<float> &buffer);
 
     // prepare sets the sample rate and expected block size.

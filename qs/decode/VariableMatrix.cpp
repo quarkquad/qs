@@ -15,9 +15,10 @@ VariableMatrix::VariableMatrix(dsp::EnvelopeTiming timing, float lrWidthDB, floa
 
 void VariableMatrix::prepare(float rate, int samplesPerBlock) {
     // Control Buffers
-    bufferLR.setSize(2, samplesPerBlock);
+    const auto maxSamples = jmax(1, samplesPerBlock);
+    bufferLR.setSize(2, maxSamples);
     bufferLR.clear();
-    bufferFB.setSize(2, samplesPerBlock);
+    bufferFB.setSize(2, maxSamples);
     bufferFB.clear();
 
     ctrlLR.prepare(rate);
@@ -34,6 +35,18 @@ void VariableMatrix::reset() {
 
 void VariableMatrix::process(AudioBuffer<float> &buffer) {
     const auto numSamples = buffer.getNumSamples();
+    const auto maxSamples = bufferLR.getNumSamples();
+
+    // Decode in pieces that fit the control buffers, because hosts may send more samples than they prepared us for.
+    for (auto start = 0; start < numSamples; start += maxSamples) {
+        AudioBuffer<float> block(buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start,
+                                 jmin(maxSamples, numSamples - start));
+        processBlock(block);
+    }
+}
+
+void VariableMatrix::processBlock(AudioBuffer<float> &buffer) {
+    const auto numSamples = buffer.getNumSamples();
 
     const auto chanLF = (int)Channel::LF;
     const auto chanRF = (int)Channel::RF;
@@ -42,25 +55,30 @@ void VariableMatrix::process(AudioBuffer<float> &buffer) {
     const auto ctrlChanA = (int)CtrlChannel::A;
     const auto ctrlChanB = (int)CtrlChannel::B;
 
+    // Limit the control buffers to the samples in this block. Anything beyond that is left over from earlier blocks and
+    // must not reach the controllers' envelopes.
+    AudioBuffer<float> controlLR(bufferLR.getArrayOfWritePointers(), bufferLR.getNumChannels(), numSamples);
+    AudioBuffer<float> controlFB(bufferFB.getArrayOfWritePointers(), bufferFB.getNumChannels(), numSamples);
+
     // Calculate left/right control coefficients.
     // Input A = L
     // Input B = R
-    bufferLR.copyFrom(ctrlChanA, 0, buffer, chanLF, 0, numSamples);
-    bufferLR.copyFrom(ctrlChanB, 0, buffer, chanRF, 0, numSamples);
-    ctrlLR.process(bufferLR);
+    controlLR.copyFrom(ctrlChanA, 0, buffer, chanLF, 0, numSamples);
+    controlLR.copyFrom(ctrlChanB, 0, buffer, chanRF, 0, numSamples);
+    ctrlLR.process(controlLR);
 
     // Calculate front/back control coefficients.
     // Input A = L + R
     // Input B = L - R
-    bufferFB.copyFrom(ctrlChanA, 0, buffer, chanLF, 0, numSamples);
-    bufferFB.addFrom(ctrlChanA, 0, buffer, chanRF, 0, numSamples);
-    bufferFB.copyFrom(ctrlChanB, 0, buffer, chanLF, 0, numSamples);
-    bufferFB.addFrom(ctrlChanB, 0, buffer, chanRF, 0, numSamples, -1.0);
-    ctrlFB.process(bufferFB);
+    controlFB.copyFrom(ctrlChanA, 0, buffer, chanLF, 0, numSamples);
+    controlFB.addFrom(ctrlChanA, 0, buffer, chanRF, 0, numSamples);
+    controlFB.copyFrom(ctrlChanB, 0, buffer, chanLF, 0, numSamples);
+    controlFB.addFrom(ctrlChanB, 0, buffer, chanRF, 0, numSamples, -1.0);
+    ctrlFB.process(controlFB);
 
     // Scale control coefficients to sqrt(2).
-    bufferLR.applyGain(dsp::root2);
-    bufferFB.applyGain(dsp::root2);
+    controlLR.applyGain(dsp::root2);
+    controlFB.applyGain(dsp::root2);
 
     // Decoding
     auto leftFront = buffer.getWritePointer(chanLF);
@@ -70,10 +88,10 @@ void VariableMatrix::process(AudioBuffer<float> &buffer) {
 
     // Control coefficient buffers. These will be populated by the controller
     // logic of ctrlLR and ctrlFB.
-    auto ctrlLeft = bufferLR.getReadPointer(ctrlChanA);
-    auto ctrlRight = bufferLR.getReadPointer(ctrlChanB);
-    auto ctrlFront = bufferFB.getReadPointer(ctrlChanA);
-    auto ctrlBack = bufferFB.getReadPointer(ctrlChanB);
+    auto ctrlLeft = controlLR.getReadPointer(ctrlChanA);
+    auto ctrlRight = controlLR.getReadPointer(ctrlChanB);
+    auto ctrlFront = controlFB.getReadPointer(ctrlChanA);
+    auto ctrlBack = controlFB.getReadPointer(ctrlChanB);
 
     for (auto i = 0; i < numSamples; ++i) {
         auto lf = leftFront[i];

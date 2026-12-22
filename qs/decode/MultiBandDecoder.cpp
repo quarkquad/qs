@@ -26,6 +26,17 @@ void MultiBandDecoder::process(AudioBuffer<float> &buffer) {
     hilbertL.process(buffer, chanLF, chanLB, chanLF);
     hilbertR.process(buffer, chanRF, chanRB, chanRF);
 
+    // Decode in pieces that fit the bands' buffers. Hosts may send more samples than they prepared us for and growing
+    // the buffers here would allocate on the audio thread.
+    const auto numSamples = buffer.getNumSamples();
+    for (auto start = 0; start < numSamples; start += maxSamples) {
+        AudioBuffer<float> block(buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start,
+                                 jmin(maxSamples, numSamples - start));
+        processBands(block);
+    }
+}
+
+void MultiBandDecoder::processBands(AudioBuffer<float> &buffer) {
     // Filter and decode the input from the buffer into each band.
     for (auto &band : bands) {
         band->filterAndDecodeFrom(buffer);
@@ -39,10 +50,12 @@ void MultiBandDecoder::process(AudioBuffer<float> &buffer) {
 }
 
 void MultiBandDecoder::prepare(float rate, int samplesPerBlock) {
+    maxSamples = jmax(1, samplesPerBlock);
+
     hilbertL.prepare(rate);
     hilbertR.prepare(rate);
     for (auto &band : bands) {
-        band->prepare(rate, samplesPerBlock);
+        band->prepare(rate, maxSamples);
     }
 }
 
