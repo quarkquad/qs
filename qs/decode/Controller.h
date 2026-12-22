@@ -41,7 +41,7 @@ class Controller {
     // process calculates the control coefficients from a stereo signal.
     void process(juce::AudioBuffer<float> &buffer);
 
-    // prepare sets the sample rate.
+    // prepare sets the sample rate and clears all internal state.
     void prepare(float rate);
 
     // reset clears all internal state.
