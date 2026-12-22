@@ -106,9 +106,9 @@ The channels layout is as follows:
 └────────────┴────────────┴────────────┴────────────┘
 ```
 
-The frequency bands are produced by passing the input through a second-order Butterworth filter. Coefficients for the
-filters are provided at initialization time. Coefficients are quantized between sample rates so it's recommended to
-calculate coefficients for 48kHz. 
+The frequency bands are produced by passing the input through Butterworth filters. Each band holds a single second-order
+section. Coefficients for the filters are provided at initialization time. Coefficients are quantized between sample
+rates so it's recommended to calculate coefficients for 48kHz.
 
 The active control logic behavior can be tuned by adjusting envelope timings, comparision width and gain of each frequency band.
 
@@ -124,27 +124,35 @@ $ source coeffs-venv/bin/activate
 (coeffs-venv) $ pip3 install -r script/coefficients/requirements.txt
 ```
 
-Now run the script to generate coefficients. It accepts a list of band-stops and produces coefficients each band.
+Now run the script to generate coefficients. It accepts a list of band-stops and produces coefficients for each band.
 
 ```shell
 (coeffs-venv) $ script/coefficients/generate --stops 1000
-1000.0 [[0.003916126660547369, 0.007832253321094738, 0.003916126660547369, 1.0, -1.815341082704568, 0.8310055893467575]]
-1000.0 [[0.9115866680128315, -1.823173336025663, 0.9115866680128315, 1.0, -1.815341082704568, 0.8310055893467575]]
+1000.0 [[0.061511768503621556, 0.061511768503621556, 0.0, 1.0, -0.8769764629927568, 0.0]]
+1000.0 [[0.9384882314963784, -0.9384882314963784, 0.0, 1.0, -0.8769764629927568, 0.0]]
 ```
 We've calculated coefficients for a dual-band decoder with a cross-over point of 1kHz. The bands are a lowpass at 1kHz
 and a highpass at 1kHz.
+
+The decoder sums its bands back together, so the script produces first-order filters that sum to a flat response. The
+`--order` flag can produce steeper filters, but they don't suit the `MultiBandDecoder` for two reasons:
+
+- Second-order lowpass and highpass filters are 180 degrees out of phase at the cross-over point, so they cancel each
+  other there.
+- A second-order bandpass is made of two second-order sections, but a band only holds one.
 
 Need more bands? Add more stops:
 
 ```shell
 (coeffs-venv) $ script/coefficients/generate --stops 1000 4000
-1000.0 [[0.003916126660547369, 0.007832253321094738, 0.003916126660547369, 1.0, -1.815341082704568, 0.8310055893467575]]
-1000.0 4000.0 [[0.029954582208092474, 0.059909164416185004, 0.029954582208092526, 1.0, -1.4835932220566492, 0.6582736235325576], [1.0, -2.000000000000001, 1.0000000000000009, 1.0, -1.851415359120339, 0.8720718779575456]]
-4000.0 [[0.6893061687675816, -1.378612337535163, 0.6893061687675816, 1.0, -1.2796324249978086, 0.477592250072517]]
+1000.0 [[0.061511768503621556, 0.061511768503621556, 0.0, 1.0, -0.8769764629927568, 0.0]]
+1000.0 4000.0 [[0.14981309690156552, 0.0, -0.14981309690156552, 1.0, -1.4543267321823825, 0.506322596981834]]
+4000.0 [[0.7886751345948129, -0.7886751345948129, 0.0, 1.0, -0.5773502691896257, 0.0]]
 ```
 
 Here we've calculated coefficients for a tri-band decoder with stops at 1kHz and 4kHz. The bands have the following
-shape: lowpass at 1kHz, bandpass between 1Hz and 4kHz, highpass at 4kHz.
+shape: lowpass at 1kHz, bandpass between 1kHz and 4kHz, highpass at 4kHz. Their sum is flat at 48kHz and stays within
+0.3dB of flat at other sample rates from 44.1kHz to 192kHz.
 
 The `script/coefficients/generate` accepts a `--plot` flag to visualize the filters.
 
