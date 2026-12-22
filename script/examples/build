@@ -14,4 +14,4 @@ cmake -B build-examples \
 
 cmake --build build-examples \
       --target QSEncoder_All QSDecoder_All \
-      --config=Debug
+      --config="$BUILD_MODE"
