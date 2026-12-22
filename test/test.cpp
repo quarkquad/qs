@@ -355,6 +355,21 @@ TEST_CASE("decoder: multiband output is independent of block size") {
     }
 }
 
+TEST_CASE("decoder: prepare clears state from earlier use") {
+    const int n = 6000;
+
+    // decodeInBlocks prepares the decoder each time, so decoding the same signal twice should give the same output.
+    qs::decode::Decoder decoder(qs::decode::Decoder::Spec{{100.0f, 100.0f}, 10.0f, 10.0f});
+    const auto first = decodeInBlocks(decoder, n, 512, 512);
+    const auto second = decodeInBlocks(decoder, n, 512, 512);
+    CHECK(maxDifference(first, second) < epsilon);
+
+    qs::decode::MultiBandDecoder multiBand({{100.0f, 100.0f, 10.0f, 10.0f, 1.0f, qs::decode::FilterCoefficients()}});
+    const auto multiBandFirst = decodeInBlocks(multiBand, n, 512, 512);
+    const auto multiBandSecond = decodeInBlocks(multiBand, n, 512, 512);
+    CHECK(maxDifference(multiBandFirst, multiBandSecond) < epsilon);
+}
+
 TEST_CASE("decoder: prepared with an empty block size") {
     const int n = 256;
     const auto spec = qs::decode::Decoder::Spec{{20.0f, 20.0f}, 10.0f, 10.0f};

@@ -16,6 +16,8 @@ void Envelope::prepare(float sampleRate) {
     const float samplesPerMS = sampleRate * 0.001f;
     attack = powf(0.01f, 1.0f / (jmax(attackMS, 1.0f) * samplesPerMS));
     release = powf(0.01f, 1.0f / (jmax(releaseMS, 1.0f) * samplesPerMS));
+
+    reset();
 }
 
 void Envelope::processChannel(AudioBuffer<float> &buffer, int channel) {

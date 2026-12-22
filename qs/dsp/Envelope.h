@@ -27,7 +27,7 @@ class Envelope {
     // processChannel processes a single channel from a block of audio.
     void processChannel(juce::AudioBuffer<float> &buffer, int channel);
 
-    // prepare sets the sample rate.
+    // prepare sets the sample rate and clears all internal state.
     void prepare(float sampleRate);
 
     // reset clears all internal state.
