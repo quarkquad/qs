@@ -1,5 +1,6 @@
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <complex>
@@ -25,6 +26,18 @@ static void sine(float *out, float frequency, int samples) {
         out[i] = sinf(2.0f * float(M_PI) * frequency * time);
         time += deltaTime;
     }
+}
+
+using Phasor = std::complex<double>;
+
+// phasorOf measures the level and phase of a tone by comparing it to a complex sinusoid of the same frequency.
+static Phasor phasorOf(const float *samples, double frequency, double rate, int start, int end) {
+    Phasor sum;
+    for (auto i = start; i < end; ++i) {
+        const auto angle = 2.0 * M_PI * frequency * i / rate;
+        sum += double(samples[i]) * std::polar(1.0, -angle);
+    }
+    return sum * 2.0 / double(end - start);
 }
 
 TEST_CASE("hilbert: prepare sample rates") {
@@ -83,6 +96,27 @@ TEST_CASE("envelope: resting state") {
     env.process(buffer);
 
     REQUIRE(ch[n / 2] == approx(0.65409f));
+}
+
+TEST_CASE("envelope: attack and release follow the sample rate") {
+    for (auto rate : {44100.0f, 48000.0f, 96000.0f}) {
+        const auto samplesAt = [&](float ms) { return int(std::lround(ms * rate / 1000.0f)); };
+
+        // A step up that lasts long enough to settle, followed by silence.
+        const auto stepEnd = samplesAt(200.0f);
+        auto buffer = AudioBuffer<float>(1, samplesAt(220.0f));
+        buffer.clear();
+        FloatVectorOperations::fill(buffer.getWritePointer(0), 1.0f, stepEnd);
+
+        qs::dsp::Envelope env({10.0f, 40.0f}, 1);
+        env.prepare(rate);
+        env.process(buffer);
+
+        // The mean square covers 99% of the distance in the time given, so it covers 90% of it in half the time.
+        INFO("sample rate " << rate);
+        CHECK(buffer.getSample(0, samplesAt(5.0f) - 1) == Catch::Approx(std::sqrt(0.9f)).margin(0.002f));
+        CHECK(buffer.getSample(0, stepEnd + samplesAt(20.0f) - 1) == Catch::Approx(std::sqrt(0.1f)).margin(0.002f));
+    }
 }
 
 TEST_CASE("controller: a = b") {
@@ -174,6 +208,23 @@ TEST_CASE("controller: a > b (max)") {
     CHECK(b[n - 1] == approx(0.0f));
 }
 
+TEST_CASE("controller: differences beyond the width are clamped") {
+    const int n = 2048;
+    AudioBuffer<float> buffer = AudioBuffer<float>(2, n);
+
+    auto a = buffer.getWritePointer(0);
+    auto b = buffer.getWritePointer(1);
+    FloatVectorOperations::fill(a, 1.0f, n);
+    FloatVectorOperations::fill(b, Decibels::decibelsToGain(-40.0f), n);
+
+    qs::decode::Controller ctrl({1.0f, 1.0f}, 12.0f);
+    ctrl.prepare(sampleRate);
+    ctrl.process(buffer);
+
+    CHECK(a[n - 1] == approx(1.0f));
+    CHECK(b[n - 1] == approx(0.0f));
+}
+
 TEST_CASE("encoder: smoke") {
     const int n = 2048;
     AudioBuffer<float> buffer = AudioBuffer<float>(4, n);
@@ -239,7 +290,7 @@ TEST_CASE("decoder: dualband smoke") {
         12.0f,
         12.0f,
         Decibels::decibelsToGain(0.0f),
-        qs::decode::FilterCoefficients(0.019259274202335752, 0.019259274202335752, 0.0, 1.0, -0.9614814515953285, 0.0),
+        qs::decode::FilterCoefficients(0.8836634939894802, -0.8836634939894802, 0.0, 1.0, -0.7673269879789604, 0.0),
     };
 
     auto a = buffer.getWritePointer(0);
@@ -323,24 +374,29 @@ TEST_CASE("decoder: output is independent of block size") {
     }
 }
 
-TEST_CASE("decoder: multiband output is independent of block size") {
-    const int n = 6000;
-
-    // script/coefficients/generate --stops 1000 --order 1
-    const std::vector<qs::decode::BandSpec> specs = {
+// dualBand splits at 1kHz.
+//
+// script/coefficients/generate --stops 1000
+static std::vector<qs::decode::BandSpec> dualBand(float widthDB) {
+    return {
         {20.0f,
          20.0f,
-         10.0f,
-         10.0f,
+         widthDB,
+         widthDB,
          1.0f,
          {0.061511768503621556, 0.061511768503621556, 0.0, 1.0, -0.8769764629927568, 0.0}},
         {20.0f,
          20.0f,
-         10.0f,
-         10.0f,
+         widthDB,
+         widthDB,
          1.0f,
          {0.9384882314963784, -0.9384882314963784, 0.0, 1.0, -0.8769764629927568, 0.0}},
     };
+}
+
+TEST_CASE("decoder: multiband output is independent of block size") {
+    const int n = 6000;
+    const auto specs = dualBand(10.0f);
 
     qs::decode::MultiBandDecoder reference(specs);
     const auto expected = decodeInBlocks(reference, n, n, n);
@@ -380,6 +436,282 @@ TEST_CASE("decoder: prepared with an empty block size") {
     qs::decode::Decoder decoder(spec);
     const auto actual = decodeInBlocks(decoder, n, 0, n);
     CHECK(maxDifference(actual, expected) < epsilon);
+}
+
+// Totals are the left and right total levels and phases of a QS signal.
+struct Totals {
+    Phasor left, right;
+};
+
+using Quad = std::array<Phasor, 4>;
+
+static const Phasor j = {0.0, 1.0};
+static const auto leak = std::sqrt(2.0) - 1.0;
+
+// addTone adds a tone to the first two channels.
+static void addTone(AudioBuffer<float> &buffer, Totals totals, double frequency, double rate) {
+    for (auto i = 0; i < buffer.getNumSamples(); ++i) {
+        const auto carrier = std::polar(1.0, 2.0 * M_PI * frequency * i / rate);
+        buffer.addSample(0, i, float(std::real(totals.left * carrier)));
+        buffer.addSample(1, i, float(std::real(totals.right * carrier)));
+    }
+}
+
+// measure returns the level and phase of a tone in each output channel. It skips the first half of the buffer so the
+// filters and envelopes have time to settle. The all-pass filters delay every output by the same frequency-dependent
+// phase, so that's removed.
+static Quad measure(const AudioBuffer<float> &buffer, double frequency, double rate) {
+    const auto n = buffer.getNumSamples();
+
+    auto delayed = AudioBuffer<float>(4, n);
+    delayed.clear();
+    addTone(delayed, {1.0, 0.0}, frequency, rate);
+    qs::dsp::HilbertTransform ht;
+    ht.prepare(float(rate));
+    ht.process(delayed, 0, 1, 0);
+    const auto reference = phasorOf(delayed.getReadPointer(0), frequency, rate, n / 2, n);
+
+    Quad out;
+    for (auto channel = 0; channel < 4; ++channel) {
+        out[size_t(channel)] = phasorOf(buffer.getReadPointer(channel), frequency, rate, n / 2, n) / reference;
+    }
+    return out;
+}
+
+// decodeTone decodes half a second of a tone.
+template <typename Decoder>
+static Quad decodeTone(Decoder &&decoder, Totals totals, double frequency = 1000.0, double rate = 48000.0) {
+    auto buffer = AudioBuffer<float>(4, int(rate / 2.0));
+    buffer.clear();
+    addTone(buffer, totals, frequency, rate);
+    decoder.prepare(float(rate), 512);
+    decoder.process(buffer);
+    return measure(buffer, frequency, rate);
+}
+
+static qs::decode::Decoder singleBand(float lrWidthDB, float fbWidthDB) {
+    return qs::decode::Decoder({{20.0f, 20.0f}, lrWidthDB, fbWidthDB});
+}
+
+static void checkQuad(const Quad &actual, const Quad &expected, double margin = 0.01) {
+    for (size_t channel = 0; channel < 4; ++channel) {
+        INFO("channel " << channel << ": " << actual[channel] << " should be " << expected[channel]);
+        CHECK(std::abs(actual[channel] - expected[channel]) < margin);
+    }
+}
+
+// The totals come from the QS encoding matrix instead of our encoder, so a mistake in the encoder can't hide a matching
+// one in the decoder.
+static const Totals frontLeft = {1.0, leak};
+static const Totals frontRight = {leak, 1.0};
+static const Totals backLeft = {j, -j * leak};
+static const Totals backRight = {j * leak, -j};
+static const Totals frontCenter = {1.0 + leak, 1.0 + leak};
+static const Totals backCenter = {j * (1.0 + leak), -j * (1.0 + leak)};
+static const Totals leftCenter = {1.0 + j, leak * (1.0 - j)};
+
+TEST_CASE("decoder: static output matches the QS decoding matrix") {
+    // Without steering the decoder is linear, so each total gives us one column of the matrix. The published matrix is
+    // normalized differently.
+    //
+    // Both back channels are shifted by -90 degrees, which leaves back right inverted relative to back left.
+    const auto scale = 1.0 + std::sqrt(0.5);
+    const auto major = scale;
+    const auto cross = scale * leak;
+
+    INFO("left total");
+    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {1.0, 0.0}), {major, cross, -j * major, j * cross});
+    INFO("right total");
+    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {0.0, 1.0}), {cross, major, j * cross, -j * major});
+}
+
+TEST_CASE("decoder: steers toward the dominant direction") {
+    struct Case {
+        const char *name;
+        Totals totals;
+        Quad expected;
+    };
+
+    // A corner has a 7.66dB difference between the inputs of both controllers. With a width of 10dB that gives control
+    // coefficients of 0.883 and 0.117. The expected levels are the result of using those in the VariableMatrix
+    // equations. Adjacent channels are 18dB below the corner, compared to 3dB without steering.
+    //
+    // The control coefficients rest at the midpoint of their range, so center sources leak into the opposite pair at
+    // -15dB.
+    const std::vector<Case> cases = {
+        {"front left", frontLeft, {2.634, 0.332, -0.332 * j, 0.0}},
+        {"front right", frontRight, {0.332, 2.634, 0.0, -0.332 * j}},
+        {"back left", backLeft, {0.332 * j, 0.0, 2.634, -0.332}},
+        {"back right", backRight, {0.0, -0.332 * j, 0.332, -2.634}},
+        {"front center", frontCenter, {3.414, 3.414, 0.586 * j, 0.586 * j}},
+        {"back center", backCenter, {-0.586 * j, 0.586 * j, 3.414, -3.414}},
+        {"left center", leftCenter, {2.317 + 1.097 * j, 0.649 - 0.766 * j, 2.317 - 1.097 * j, -0.649 - 0.766 * j}},
+    };
+
+    for (const auto &c : cases) {
+        INFO(c.name);
+        checkQuad(decodeTone(singleBand(10.0f, 10.0f), c.totals), c.expected, 0.02);
+    }
+}
+
+TEST_CASE("decoder: steering is independent of level") {
+    const auto gain = 0.001;
+    const auto loud = decodeTone(singleBand(10.0f, 10.0f), frontLeft);
+    auto quiet = decodeTone(singleBand(10.0f, 10.0f), {frontLeft.left * gain, frontLeft.right * gain});
+    for (auto &channel : quiet) {
+        channel /= gain;
+    }
+    checkQuad(quiet, loud);
+}
+
+TEST_CASE("decoder: left/right and front/back widths are independent") {
+    // Front left exercises both controllers, but they act on the front right leakage by different amounts.
+    const auto leftRight = decodeTone(singleBand(10.0f, 0.0f), frontLeft);
+    const auto frontBack = decodeTone(singleBand(0.0f, 10.0f), frontLeft);
+    CHECK(std::abs(leftRight[1]) == Catch::Approx(0.649).margin(0.02));
+    CHECK(std::abs(frontBack[1]) == Catch::Approx(1.097).margin(0.02));
+}
+
+TEST_CASE("decoder: multiband sums to the single band output") {
+    // script/coefficients/generate --stops 1000 4000
+    const std::vector<qs::decode::BandSpec> triBand = {
+        {20.0f,
+         20.0f,
+         0.0f,
+         0.0f,
+         1.0f,
+         {0.061511768503621556, 0.061511768503621556, 0.0, 1.0, -0.8769764629927568, 0.0}},
+        {20.0f,
+         20.0f,
+         0.0f,
+         0.0f,
+         1.0f,
+         {0.14981309690156552, 0.0, -0.14981309690156552, 1.0, -1.4543267321823825, 0.506322596981834}},
+        {20.0f, 20.0f, 0.0f, 0.0f, 1.0f, {0.7886751345948129, -0.7886751345948129, 0.0, 1.0, -0.5773502691896257, 0.0}},
+    };
+
+    // The README promises that the sum of three bands stays within 0.3dB of flat.
+    const auto maxDeviationDB = 0.3;
+
+    // Without steering the decoders are linear, so one pass can cover all frequencies.
+    const std::vector<double> frequencies = {100.0, 1000.0, 2000.0, 4000.0, 10000.0};
+    const auto decodeTones = [&](auto &&decoder, Totals totals, double rate) {
+        auto buffer = AudioBuffer<float>(4, int(rate / 2.0));
+        buffer.clear();
+        for (auto frequency : frequencies) {
+            addTone(buffer, totals, frequency, rate);
+        }
+        decoder.prepare(float(rate), 512);
+        decoder.process(buffer);
+        return buffer;
+    };
+
+    for (auto rate : {44100.0, 48000.0, 96000.0, 192000.0}) {
+        // Back left reaches the output through the -90 degree channels and front left through the others.
+        for (const auto &totals : {frontLeft, backLeft}) {
+            const size_t loudest = totals.left == frontLeft.left ? 0 : 2;
+            const auto single = decodeTones(singleBand(0.0f, 0.0f), totals, rate);
+            const auto dual = decodeTones(qs::decode::MultiBandDecoder(dualBand(0.0f)), totals, rate);
+            const auto tri = decodeTones(qs::decode::MultiBandDecoder(triBand), totals, rate);
+
+            for (auto frequency : frequencies) {
+                INFO("sample rate " << rate << ", frequency " << frequency);
+                const auto expected = measure(single, frequency, rate);
+                checkQuad(measure(dual, frequency, rate), expected);
+
+                const auto actual = measure(tri, frequency, rate);
+                const auto deviationDB = 20.0 * std::log10(std::abs(actual[loudest]) / std::abs(expected[loudest]));
+                CHECK(std::abs(deviationDB) < maxDeviationDB);
+            }
+        }
+    }
+}
+
+TEST_CASE("decoder: multiband with one unfiltered band matches the single band decoder") {
+    const int n = 6000;
+
+    // Every setting is different, so mixing any of them up changes the output.
+    const auto attackMS = 5.0f;
+    const auto releaseMS = 50.0f;
+    const auto lrWidthDB = 10.0f;
+    const auto fbWidthDB = 20.0f;
+
+    qs::decode::Decoder single({{attackMS, releaseMS}, lrWidthDB, fbWidthDB});
+    qs::decode::MultiBandDecoder multi(
+        {{attackMS, releaseMS, lrWidthDB, fbWidthDB, 1.0f, {1.0, 0.0, 0.0, 1.0, 0.0, 0.0}}});
+    CHECK(maxDifference(decodeInBlocks(multi, n, 512, 512), decodeInBlocks(single, n, 512, 512)) < epsilon);
+}
+
+TEST_CASE("decoder: multiband applies each band's filter and gain") {
+    // The lowpass is 3dB down at its stop, no matter the sample rate.
+    for (auto rate : {44100.0, 48000.0, 96000.0}) {
+        for (auto gain : {1.0f, 0.5f}) {
+            auto low = dualBand(0.0f).front();
+            low.gain = gain;
+
+            const auto full = decodeTone(singleBand(0.0f, 0.0f), frontLeft, 1000.0, rate);
+            const auto band = decodeTone(qs::decode::MultiBandDecoder({low}), frontLeft, 1000.0, rate);
+
+            INFO("sample rate " << rate << ", gain " << gain);
+            CHECK(std::abs(band[0]) / std::abs(full[0]) == Catch::Approx(double(gain) * std::sqrt(0.5)).margin(0.01));
+        }
+    }
+}
+
+TEST_CASE("decoder: multiband steers each band separately") {
+    const auto rate = 48000.0;
+    const auto low = 100.0;
+    const auto high = 10000.0;
+
+    // Opposite corners at the same level leave a single band with nothing to steer toward.
+    const auto leakage = [&](auto &&decoder) {
+        auto buffer = AudioBuffer<float>(4, int(rate / 2.0));
+        buffer.clear();
+        addTone(buffer, frontLeft, low, rate);
+        addTone(buffer, backRight, high, rate);
+        decoder.prepare(float(rate), 512);
+        decoder.process(buffer);
+
+        const auto lowOut = measure(buffer, low, rate);
+        const auto highOut = measure(buffer, high, rate);
+        const auto toDB = [](Phasor a, Phasor b) { return 20.0 * std::log10(std::abs(a) / std::abs(b)); };
+        return std::make_pair(toDB(lowOut[1], lowOut[0]), toDB(highOut[1], highOut[3]));
+    };
+
+    const auto single = leakage(singleBand(10.0f, 10.0f));
+    CHECK(single.first == Catch::Approx(-3.0).margin(0.5));
+    CHECK(single.second == Catch::Approx(-3.0).margin(0.5));
+
+    const auto multi = leakage(qs::decode::MultiBandDecoder(dualBand(10.0f)));
+    CHECK(multi.first < -9.0);
+    CHECK(multi.second < -9.0);
+}
+
+template <typename Decoder> static AudioBuffer<float> decodeClip(Decoder &decoder, Totals totals, double frequency) {
+    auto buffer = AudioBuffer<float>(4, 4800);
+    buffer.clear();
+    addTone(buffer, totals, frequency, double(sampleRate));
+    decoder.process(buffer);
+    return buffer;
+}
+
+// checkReset compares a decoder that has been used and reset to a new one.
+template <typename Decoder> static void checkReset(Decoder used, Decoder fresh) {
+    fresh.prepare(sampleRate, 512);
+    const auto expected = decodeClip(fresh, frontLeft, 1000.0);
+    REQUIRE(expected.getMagnitude(0, expected.getNumSamples()) > 0.5f);
+
+    used.prepare(sampleRate, 512);
+    decodeClip(used, backRight, 300.0);
+    used.reset();
+    CHECK(maxDifference(decodeClip(used, frontLeft, 1000.0), expected) < epsilon);
+}
+
+TEST_CASE("decoder: reset clears everything left from earlier audio") {
+    SECTION("single band") { checkReset(singleBand(10.0f, 10.0f), singleBand(10.0f, 10.0f)); }
+    SECTION("multiband") {
+        checkReset(qs::decode::MultiBandDecoder(dualBand(10.0f)), qs::decode::MultiBandDecoder(dualBand(10.0f)));
+    }
 }
 
 static float normalize(float v, float max) { return juce::jmap(v, 0.0f, juce::jmax(max, 1e-5f), 0.0f, 1.0f); }
@@ -535,14 +867,9 @@ TEST_CASE("hilbert transform: phase coherence") {
     checkPhase(15000.0f, 2.0f);
 }
 
-// phaseOf measures the phase of a tone, in degrees, by comparing it to a complex sinusoid of the same frequency.
+// phaseOf measures the phase of a tone in degrees.
 static float phaseOf(const float *samples, float frequency, int start, int end) {
-    std::complex<double> sum;
-    for (auto i = start; i < end; ++i) {
-        const auto angle = 2.0 * M_PI * double(frequency) * i / double(sampleRate);
-        sum += double(samples[i]) * std::polar(1.0, -angle);
-    }
-    return float(std::arg(sum) * 180.0 / M_PI);
+    return float(std::arg(phasorOf(samples, double(frequency), double(sampleRate), start, end)) * 180.0 / M_PI);
 }
 
 TEST_CASE("hilbert transform: imaginary trails real by 90 degrees") {
