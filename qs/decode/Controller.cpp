@@ -42,7 +42,7 @@ void Controller::process(AudioBuffer<float> &buffer) {
 
     // Calculate the level ratio of A over B. The offset keeps silence at the resting point.
     for (auto i = 0; i < numSamples; ++i) {
-        a[i] = powf((a[i] + 1e-12f) / (b[i] + 1e-12f), exponent);
+        a[i] = dsp::fastPow((a[i] + 1e-12f) / (b[i] + 1e-12f), exponent);
     }
     FloatVectorOperations::clip(a, a, 1.0f / cornerRatio, cornerRatio, numSamples);
 

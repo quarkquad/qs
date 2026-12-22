@@ -120,6 +120,40 @@ TEST_CASE("envelope: attack and release follow the sample rate") {
     }
 }
 
+TEST_CASE("math: fastPow follows pow") {
+    // Every ratio the controller can see, for widths of 1dB to 24dB.
+    double worst = 0.0;
+    for (auto exponent : {7.66f, 2.0f, 1.0f, 0.77f, 0.32f}) {
+        for (auto dB = -240.0f; dB <= 240.0f; dB += 0.01f) {
+            const auto ratio = powf(10.0f, dB / 20.0f);
+            const auto expected = std::pow(static_cast<double>(ratio), static_cast<double>(exponent));
+
+            // The controller clamps everything outside of this range.
+            if (expected < 0.25 || expected > 4.0) {
+                continue;
+            }
+            const auto actual = static_cast<double>(qs::dsp::fastPow(ratio, exponent));
+            worst = std::max(worst, std::abs(actual / expected - 1.0));
+        }
+    }
+    CHECK(worst < 1e-6);
+
+    CHECK(qs::dsp::fastPow(1.0f, 1.0f) == 1.0f);
+    CHECK(qs::dsp::fastPow(1.0f, 1000.0f) == 1.0f);
+}
+
+TEST_CASE("math: fastPow stays finite outside of its range") {
+    for (auto exponent : {10.0f, 1000.0f, 1e9f}) {
+        const auto large = qs::dsp::fastPow(1e12f, exponent);
+        CHECK(std::isfinite(large));
+        CHECK(large > 1e30f);
+
+        const auto small = qs::dsp::fastPow(1e-12f, exponent);
+        CHECK(small > 0.0f);
+        CHECK(small < 1e-30f);
+    }
+}
+
 TEST_CASE("controller: a = b") {
     const int n = 2048;
     AudioBuffer<float> buffer = AudioBuffer<float>(2, n);
