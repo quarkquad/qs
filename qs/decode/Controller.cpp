@@ -11,9 +11,15 @@ namespace qs::decode {
 static constexpr float cornerRatio = 1.0f + dsp::root2;
 static constexpr float cornerDB = 7.65551f;
 
-// coefficient calculates a control coefficient from a level ratio. It moves from 0 to 1 between opposite corners and
-// follows the curve that makes the VariableMatrix cancel a sound in the pair of channels opposite of it.
-static float coefficient(float ratio) { return 0.5f * (1.0f + ratio - dsp::root2); }
+// restingPoint is the control coefficient of both signals when their levels are equal.
+static constexpr float restingPoint = 1.0f - 0.5f * dsp::root2;
+
+// toCoefficients turns level ratios into control coefficients. They move from 0 to 1 between opposite corners and
+// follow the curve that makes the VariableMatrix cancel a sound in the pair of channels opposite of it.
+static void toCoefficients(float *ratios, int numSamples) {
+    FloatVectorOperations::add(ratios, 1.0f - dsp::root2, numSamples);
+    FloatVectorOperations::multiply(ratios, 0.5f, numSamples);
+}
 
 Controller::Controller(dsp::EnvelopeTiming timing, float initWidthDB) : env(timing, 2), widthDB(initWidthDB) {}
 
@@ -23,8 +29,8 @@ void Controller::process(AudioBuffer<float> &buffer) {
     auto b = buffer.getWritePointer((int)CtrlChannel::B);
 
     if (widthDB <= 0.0f) {
-        FloatVectorOperations::fill(a, coefficient(1.0f), numSamples);
-        FloatVectorOperations::fill(b, coefficient(1.0f), numSamples);
+        FloatVectorOperations::fill(a, restingPoint, numSamples);
+        FloatVectorOperations::fill(b, restingPoint, numSamples);
         return;
     }
 
@@ -34,13 +40,19 @@ void Controller::process(AudioBuffer<float> &buffer) {
     // Scale the difference between the signals (in decibels), so that the width becomes the difference of a corner.
     const auto exponent = cornerDB / widthDB;
 
+    // Calculate the level ratio of A over B. The offset keeps silence at the resting point.
     for (auto i = 0; i < numSamples; ++i) {
-        // The offset keeps silence at the resting point.
-        const auto ratio = powf((a[i] + 1e-12f) / (b[i] + 1e-12f), exponent);
-        const auto limited = jlimit(1.0f / cornerRatio, cornerRatio, ratio);
-        a[i] = coefficient(limited);
-        b[i] = coefficient(1.0f / limited);
+        a[i] = powf((a[i] + 1e-12f) / (b[i] + 1e-12f), exponent);
     }
+    FloatVectorOperations::clip(a, a, 1.0f / cornerRatio, cornerRatio, numSamples);
+
+    // B moves in the opposite direction, so it uses the inverse.
+    for (auto i = 0; i < numSamples; ++i) {
+        b[i] = 1.0f / a[i];
+    }
+
+    toCoefficients(a, numSamples);
+    toCoefficients(b, numSamples);
 }
 
 void Controller::prepare(float rate) { env.prepare(rate); }
