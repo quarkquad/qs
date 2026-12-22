@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.26)
 
-project(QS VERSION 0.2.0 LANGUAGES C CXX)
+project(QS VERSION 0.3.0 LANGUAGES C CXX)
 include(CMakePackageConfigHelpers)
 
 set(QS_NAMESPACE quark)
