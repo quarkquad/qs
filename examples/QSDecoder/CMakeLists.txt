@@ -2,7 +2,7 @@ project(QSDecoder VERSION 1.0)
 
 juce_add_plugin(${PROJECT_NAME}
     VERSION "1.0"
-    BUNDLE_ID "com.dublab.QSEncoder"
+    BUNDLE_ID "com.dublab.QSDecoder"
     COMPANY_WEBSITE "https://dublab.com"
     COMPANY_EMAIL "info@dublab.com"
     COMPANY_NAME "dublab"

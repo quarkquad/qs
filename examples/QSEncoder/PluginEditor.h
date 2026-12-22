@@ -8,7 +8,7 @@ class PluginEditor : public juce::AudioProcessorEditor {
   public:
     PluginEditor(PluginProcessor &);
 
-    void paint(Graphics &) override;
+    void paint(juce::Graphics &) override;
 
   private:
     PluginProcessor &pprocessor;

@@ -1,18 +1,36 @@
 #!/usr/bin/env bash
 
-set -eou pipefail
+set -euo pipefail
 
 if [[ "$(uname)" != "Darwin" ]]; then
     echo "Installation only implemented for macOS." && exit 1
 fi
 
-rm -rf ~/Library/Caches/AudioUnitCache
-sudo rm -rf /Library/Audio/Plug-Ins/Components/QSEncoder.component
-sudo rm -rf /Library/Audio/Plug-Ins/Components/QSDecoder.component
-sudo cp -R ./build/examples/QSEncoder/QSEncoder_artefacts/Debug/AU/QSEncoder.component /Library/Audio/Plug-Ins/Components/QSEncoder.component
-sudo cp -R ./build/examples/QSDecoder/QSDecoder_artefacts/Debug/AU/QSDecoder.component /Library/Audio/Plug-Ins/Components/QSDecoder.component
+BUILD_MODE="${BUILD_MODE:-Debug}"
+PLUGINS=(QSEncoder QSDecoder)
+INSTALL_PATH="/Library/Audio/Plug-Ins"
 
-sudo rm -rf /Library/Audio/Plug-Ins/VST3/QSEncoder.vst3
-sudo rm -rf /Library/Audio/Plug-Ins/VST3/QSDecoder.vst3
-sudo cp -R ./build/examples/QSEncoder/QSEncoder_artefacts/Debug/VST3/QSEncoder.vst3 /Library/Audio/Plug-Ins/VST3/QSEncoder.vst3
-sudo cp -R ./build/examples/QSDecoder/QSDecoder_artefacts/Debug/VST3/QSDecoder.vst3 /Library/Audio/Plug-Ins/VST3/QSDecoder.vst3
+artefacts() {
+    echo "build-examples/examples/$1/$1_artefacts/$BUILD_MODE"
+}
+
+# Check that everything was built before removing what's already installed.
+for plugin in "${PLUGINS[@]}"; do
+    for bundle in "AU/$plugin.component" "VST3/$plugin.vst3"; do
+        binary="$(artefacts "$plugin")/$bundle/Contents/MacOS/$plugin"
+        if [[ ! -f "$binary" ]]; then
+            echo "$binary not found. Run script/examples/build first." >&2
+            exit 1
+        fi
+    done
+done
+
+rm -rf ~/Library/Caches/AudioUnitCache
+
+for plugin in "${PLUGINS[@]}"; do
+    sudo rm -rf "$INSTALL_PATH/Components/$plugin.component"
+    sudo cp -R "$(artefacts "$plugin")/AU/$plugin.component" "$INSTALL_PATH/Components/$plugin.component"
+
+    sudo rm -rf "$INSTALL_PATH/VST3/$plugin.vst3"
+    sudo cp -R "$(artefacts "$plugin")/VST3/$plugin.vst3" "$INSTALL_PATH/VST3/$plugin.vst3"
+done

@@ -2,40 +2,32 @@ name: Test
 on:
   push:
     branches: main
+  pull_request:
 
 jobs:
-  darwin:
-    name: "macOS"
-    runs-on: macOS-latest
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CMAKE_PREFIX_PATH: ${{ github.workspace }}/cmake
     steps:
       - name: Checkout Sources
-        uses: actions/checkout@v3
-      - name: Homebrew Dependencies
-        run: |
-          brew update
-          brew upgrade cmake
-          brew install coreutils
+        uses: actions/checkout@v7
       - name: Install JUCE
         run: script/ci/install-juce
       - name: Install Catch2
         run: script/ci/install-catch2
       - name: Run Tests
         run: script/test
-  windows:
-    name: "Windows"
-    runs-on: windows-latest
-    steps:
-      - name: Checkout Sources
-        uses: actions/checkout@v3
-      - name: Install Dependencies
-        run: script/ci/windows-setup.bat
-        shell: powershell
-      - name: Install JUCE
-        run: script/ci/windows-install-juce.bat
-        shell: powershell
-      - name: Install Catch2
-        run: script/ci/windows-install-catch2.bat
-        shell: powershell
-      - name: Run Tests
-        run: script/ci/windows-test.bat
-        shell: powershell
