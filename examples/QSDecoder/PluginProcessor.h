@@ -42,8 +42,8 @@ class PluginProcessor : public AudioProcessor {
             {
                 20.0f,
                 20.0f,
-                10.0f,
-                10.0f,
+                7.66f,
+                7.66f,
                 Decibels::decibelsToGain(-6.0f),
                 qs::decode::FilterCoefficients(0.061511768503621556, 0.061511768503621556, 0.0, 1.0,
                                                -0.8769764629927568, 0.0),
@@ -51,8 +51,8 @@ class PluginProcessor : public AudioProcessor {
             {
                 20.0f,
                 20.0f,
-                10.0f,
-                10.0f,
+                7.66f,
+                7.66f,
                 Decibels::decibelsToGain(-6.0f),
                 qs::decode::FilterCoefficients(0.9384882314963784, -0.9384882314963784, 0.0, 1.0, -0.8769764629927568,
                                                0.0),

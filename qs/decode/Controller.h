@@ -14,14 +14,14 @@ enum class CtrlChannel { A, B };
 
 // Controller produces two control coefficients for the Decoder by calculating
 // the relative power difference between two input signals. The coefficients
-// move in the range [0,1] and sum to 1. The two coefficients move in a seesaw
-// manner; when one goes up the other goes down.
+// move in the range [0,1] and rest at 0.293 when the signals are equal. The two
+// coefficients move in a seesaw manner; when one goes up the other goes down.
 //
 // The envelope timings dictate the shape of the envelope we derive from the
 // input signals. The width restricts the allowed difference (in dB) between
-// the derived signal envelopes. A width of 0 results in a static mid-point
-// output for the coefficients. Together, timings and width become sensitivity
-// controls for the Controller.
+// the derived signal envelopes. A width of 0 keeps the coefficients at their
+// resting point. Together, timings and width become sensitivity controls for
+// the Controller.
 //
 // QS Quadraphonic Synthesizer: What It Does and How It Does It
 // Ryosuke Ito, Susumu Takahashi, Kouichi Hirano, Sansui Electronic Co., Ltd.

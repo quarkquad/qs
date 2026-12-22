@@ -7,6 +7,14 @@ using namespace juce;
 
 namespace qs::decode {
 
+// cornerRatio is the level ratio between the two input signals when all of the sound comes from one corner.
+static constexpr float cornerRatio = 1.0f + dsp::root2;
+static constexpr float cornerDB = 7.65551f;
+
+// coefficient calculates a control coefficient from a level ratio. It moves from 0 to 1 between opposite corners and
+// follows the curve that makes the VariableMatrix cancel a sound in the pair of channels opposite of it.
+static float coefficient(float ratio) { return 0.5f * (1.0f + ratio - dsp::root2); }
+
 Controller::Controller(dsp::EnvelopeTiming timing, float initWidthDB) : env(timing, 2), widthDB(initWidthDB) {}
 
 void Controller::process(AudioBuffer<float> &buffer) {
@@ -15,28 +23,24 @@ void Controller::process(AudioBuffer<float> &buffer) {
     auto b = buffer.getWritePointer((int)CtrlChannel::B);
 
     if (widthDB <= 0.0f) {
-        FloatVectorOperations::fill(a, 0.5f, numSamples);
-        FloatVectorOperations::fill(b, 0.5f, numSamples);
+        FloatVectorOperations::fill(a, coefficient(1.0f), numSamples);
+        FloatVectorOperations::fill(b, coefficient(1.0f), numSamples);
         return;
     }
 
     // Calculate an envelope that follows the signal.
     env.process(buffer);
 
-    // Calculate the power difference of signals A and B in decibels.
-    dsp::log10Channels(buffer);
-    FloatVectorOperations::subtract(a, b, numSamples);
-    FloatVectorOperations::multiply(a, 20.0f, numSamples);
+    // Scale the difference between the signals (in decibels), so that the width becomes the difference of a corner.
+    const auto exponent = cornerDB / widthDB;
 
-    // Restrict by the width and scale to range [0,1].
-    FloatVectorOperations::clip(a, a, -widthDB, widthDB, numSamples);
-    FloatVectorOperations::add(a, widthDB, numSamples);
-    FloatVectorOperations::multiply(a, 0.5f / widthDB, numSamples);
-
-    // Wrap the result of A around the zero point to produce B.
-    FloatVectorOperations::copy(b, a, numSamples);
-    FloatVectorOperations::add(b, -1.0f, numSamples);
-    FloatVectorOperations::abs(b, b, numSamples);
+    for (auto i = 0; i < numSamples; ++i) {
+        // The offset keeps silence at the resting point.
+        const auto ratio = powf((a[i] + 1e-12f) / (b[i] + 1e-12f), exponent);
+        const auto limited = jlimit(1.0f / cornerRatio, cornerRatio, ratio);
+        a[i] = coefficient(limited);
+        b[i] = coefficient(1.0f / limited);
+    }
 }
 
 void Controller::prepare(float rate) { env.prepare(rate); }
