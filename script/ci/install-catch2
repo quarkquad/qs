@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 
-set -eou pipefail
+# Installs Catch2 to the cmake directory at the root of this repository.
 
-CATCH2_VERSION=${CATCH2_VERSION:-"3.3.2"}
+set -euo pipefail
 
-wget -q https://github.com/catchorg/Catch2/archive/refs/tags/v$CATCH2_VERSION.zip -O catch2.zip
-unzip -o catch2.zip && rm catch2.zip
+CATCH2_VERSION="${CATCH2_VERSION:-3.3.2}"
 
-pushd Catch2-$CATCH2_VERSION
-cmake -B cmake-build-install -H. -DBUILD_TESTING=OFF
-sudo cmake --build cmake-build-install --target install
-popd
+rm -rf build/ci/catch2 build/ci/catch2-build
+git clone --quiet --depth 1 --branch "v$CATCH2_VERSION" https://github.com/catchorg/Catch2.git build/ci/catch2
+cmake -S build/ci/catch2 -B build/ci/catch2-build -DCMAKE_INSTALL_PREFIX="$PWD/cmake" -DBUILD_TESTING=OFF
+cmake --build build/ci/catch2-build --config Debug --target install

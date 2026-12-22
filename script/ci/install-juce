@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 
-set -eo pipefail
+# Installs JUCE to the cmake directory at the root of this repository.
 
-JUCE_VERSION=${JUCE_VERSION:-"7.0.3"}
+set -euo pipefail
 
-wget -q https://github.com/juce-framework/JUCE/archive/$JUCE_VERSION.zip -O juce.zip
-unzip -o juce.zip && rm juce.zip
+JUCE_VERSION="${JUCE_VERSION:-8.0.8}"
 
-pushd JUCE-$JUCE_VERSION
-cmake -B cmake-build-install
-sudo cmake --build cmake-build-install --target install
-popd
+rm -rf build/ci/juce build/ci/juce-build
+git clone --quiet --depth 1 --branch "$JUCE_VERSION" https://github.com/juce-framework/JUCE.git build/ci/juce
+cmake -S build/ci/juce -B build/ci/juce-build -DCMAKE_INSTALL_PREFIX="$PWD/cmake"
+cmake --build build/ci/juce-build --config Debug --target install

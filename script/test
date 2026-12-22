@@ -3,7 +3,8 @@
 set -e
 
 cmake -B build \
+      -DCMAKE_BUILD_TYPE=Debug \
       -DBUILD_SHARED_LIBS=ON \
       -DQS_TESTS=ON
-cmake --build build --target qs_test
-ctest --test-dir build $@
+cmake --build build --config Debug --target qs_test
+ctest --test-dir build --build-config Debug --no-tests=error --output-on-failure "$@"
