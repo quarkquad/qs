@@ -31,6 +31,10 @@ enum class CtrlChannel { A, B };
 // Susumu Takahashi, Kouichi Hirano, Sansui Electronic Co., Ltd.
 // 44th AES Convention, February 20-22, 1973
 //
+// Variable Matrix Decoder for Use in 4-2-4 Matrix Playback System
+// Ryosuke Ito, Susumu Takahashi, Sansui Electric Co., Ltd.
+// US Patent 3,825,684, July 23, 1974
+//
 // Matrix "Quad" Systems
 // Wendy Carlos
 // http://www.wendycarlos.com/surround/surround4.html
