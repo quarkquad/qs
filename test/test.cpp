@@ -548,16 +548,14 @@ static const Totals leftCenter = {1.0 + j, leak * (1.0 - j)};
 TEST_CASE("decoder: static output matches the QS decoding matrix") {
     // Without steering the decoder is linear, so each total gives us one column of the matrix. The published matrix is
     // normalized differently.
-    //
-    // Both back channels are shifted by -90 degrees, which leaves back right inverted relative to back left.
     const auto scale = std::sqrt(2.0);
     const auto major = scale;
     const auto cross = scale * leak;
 
     INFO("left total");
-    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {1.0, 0.0}), {major, cross, -j * major, j * cross});
+    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {1.0, 0.0}), {major, cross, -j * major, -j * cross});
     INFO("right total");
-    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {0.0, 1.0}), {cross, major, j * cross, -j * major});
+    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {0.0, 1.0}), {cross, major, j * cross, j * major});
 }
 
 // cornerWidthDB is the difference between the inputs of both controllers when all of the sound comes from one corner.
@@ -578,10 +576,10 @@ TEST_CASE("decoder: steers toward the dominant direction") {
         {"front left", frontLeft, {corner, 0.0, 0.0, 0.0}},
         {"front right", frontRight, {0.0, corner, 0.0, 0.0}},
         {"back left", backLeft, {0.0, 0.0, corner, 0.0}},
-        {"back right", backRight, {0.0, 0.0, 0.0, -corner}},
+        {"back right", backRight, {0.0, 0.0, 0.0, corner}},
         {"front center", frontCenter, {corner, corner, 0.0, 0.0}},
-        {"back center", backCenter, {0.0, 0.0, corner, -corner}},
-        {"left center", leftCenter, {2.242 + 0.586 * j, 0.586 - 0.586 * j, 2.242 - 0.586 * j, -0.586 - 0.586 * j}},
+        {"back center", backCenter, {0.0, 0.0, corner, corner}},
+        {"left center", leftCenter, {2.242 + 0.586 * j, 0.586 - 0.586 * j, 2.242 - 0.586 * j, 0.586 + 0.586 * j}},
     };
 
     for (const auto &c : cases) {
@@ -844,9 +842,9 @@ TEST_CASE("encoder -> decoder: different frequencies in each channel") {
 TEST_CASE("encoder -> decoder: each corner keeps its level and phase") {
     const auto rate = 48000.0;
 
-    // Back right is inverted relative to the other corners.
+    // Every corner comes back with the same polarity.
     const auto corner = 2.0 * std::sqrt(2.0);
-    const std::array<double, 4> levels = {corner, corner, corner, -corner};
+    const std::array<double, 4> levels = {corner, corner, corner, corner};
 
     for (auto frequency : {100.0, 1000.0, 5000.0, 10000.0}) {
         for (auto channel = 0; channel < 4; ++channel) {
