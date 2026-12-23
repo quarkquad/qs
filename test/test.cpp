@@ -548,16 +548,14 @@ static const Totals leftCenter = {1.0 + j, leak * (1.0 - j)};
 TEST_CASE("decoder: static output matches the QS decoding matrix") {
     // Without steering the decoder is linear, so each total gives us one column of the matrix. The published matrix is
     // normalized differently.
-    //
-    // Both back channels are shifted by -90 degrees, which leaves back right inverted relative to back left.
     const auto scale = std::sqrt(2.0);
     const auto major = scale;
     const auto cross = scale * leak;
 
     INFO("left total");
-    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {1.0, 0.0}), {major, cross, -j * major, j * cross});
+    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {1.0, 0.0}), {major, cross, -j * major, -j * cross});
     INFO("right total");
-    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {0.0, 1.0}), {cross, major, j * cross, -j * major});
+    checkQuad(decodeTone(singleBand(0.0f, 0.0f), {0.0, 1.0}), {cross, major, j * cross, j * major});
 }
 
 // cornerWidthDB is the difference between the inputs of both controllers when all of the sound comes from one corner.
@@ -578,16 +576,98 @@ TEST_CASE("decoder: steers toward the dominant direction") {
         {"front left", frontLeft, {corner, 0.0, 0.0, 0.0}},
         {"front right", frontRight, {0.0, corner, 0.0, 0.0}},
         {"back left", backLeft, {0.0, 0.0, corner, 0.0}},
-        {"back right", backRight, {0.0, 0.0, 0.0, -corner}},
+        {"back right", backRight, {0.0, 0.0, 0.0, corner}},
         {"front center", frontCenter, {corner, corner, 0.0, 0.0}},
-        {"back center", backCenter, {0.0, 0.0, corner, -corner}},
-        {"left center", leftCenter, {2.242 + 0.586 * j, 0.586 - 0.586 * j, 2.242 - 0.586 * j, -0.586 - 0.586 * j}},
+        {"back center", backCenter, {0.0, 0.0, corner, corner}},
+        {"left center", leftCenter, {2.242 + 0.586 * j, 0.586 - 0.586 * j, 2.242 - 0.586 * j, 0.586 + 0.586 * j}},
     };
 
     for (const auto &c : cases) {
         INFO(c.name);
         checkQuad(decodeTone(singleBand(cornerWidthDB, cornerWidthDB), c.totals), c.expected, 0.02);
     }
+}
+
+TEST_CASE("controller: coefficients match the patent at each direction") {
+    // US patent 3,825,684 lists the control values for these directions. It measures them from 0 to 2 + sqrt(2) and
+    // rests at 1, so ours are scaled to match. Balanced sound is two unrelated tones of the same level.
+    struct Case {
+        const char *name;
+        Totals totals;
+        std::array<double, 4> expected; // left, right, front, back
+    };
+
+    const auto full = 2.0 + std::sqrt(2.0);
+    const std::vector<Case> cases = {
+        {"front left", frontLeft, {full, 0.0, full, 0.0}},
+        {"front right", frontRight, {0.0, full, full, 0.0}},
+        {"back left", backLeft, {full, 0.0, 0.0, full}},
+        {"front center", frontCenter, {1.0, 1.0, full, 0.0}},
+        {"back center", backCenter, {1.0, 1.0, 0.0, full}},
+        {"left center", leftCenter, {full, 0.0, 1.0, 1.0}},
+        {"right center", {leak * (1.0 + j), 1.0 - j}, {0.0, full, 1.0, 1.0}},
+        {"balanced", {0.0, 0.0}, {1.0, 1.0, 1.0, 1.0}},
+    };
+
+    const auto rate = 48000.0;
+    const auto n = int(rate / 2.0);
+
+    // settled returns the average of a coefficient after the envelopes have settled.
+    const auto settled = [&](const AudioBuffer<float> &buffer, int channel) {
+        auto sum = 0.0;
+        for (auto i = n / 2; i < n; ++i) {
+            sum += double(buffer.getSample(channel, i));
+        }
+        return full * sum / (n - n / 2);
+    };
+
+    for (const auto &c : cases) {
+        auto lr = AudioBuffer<float>(2, n);
+        lr.clear();
+        addTone(lr, c.totals, 1000.0, rate);
+        if (std::string(c.name) == "balanced") {
+            addTone(lr, {1.0, 0.0}, 1000.0, rate);
+            addTone(lr, {0.0, 1.0}, 3700.0, rate);
+        }
+
+        auto fb = AudioBuffer<float>(2, n);
+        for (auto i = 0; i < n; ++i) {
+            fb.setSample(0, i, lr.getSample(0, i) + lr.getSample(1, i));
+            fb.setSample(1, i, lr.getSample(0, i) - lr.getSample(1, i));
+        }
+
+        for (auto *buffer : {&lr, &fb}) {
+            qs::decode::Controller controller({20.0f, 20.0f}, cornerWidthDB);
+            controller.prepare(float(rate));
+            controller.process(*buffer);
+        }
+
+        const std::array<double, 4> actual = {settled(lr, 0), settled(lr, 1), settled(fb, 0), settled(fb, 1)};
+        for (size_t i = 0; i < actual.size(); ++i) {
+            INFO(c.name << ", coefficient " << i << ": " << actual[i] << " should be " << c.expected[i]);
+            CHECK(std::abs(actual[i] - c.expected[i]) < 0.05);
+        }
+    }
+}
+
+TEST_CASE("decoder: two equal sounds keep the separation Sansui published") {
+    // Itoh and Takahashi (AES preprint 904, 1972) give a theoretical separation of 11.8dB for sounds of the same level
+    // in front left and back left. Unrelated frequencies let us tell the sounds apart.
+    const auto rate = 48000.0;
+    auto buffer = AudioBuffer<float>(4, int(rate / 2.0));
+    buffer.clear();
+    addTone(buffer, frontLeft, 1000.0, rate);
+    addTone(buffer, backLeft, 3700.0, rate);
+
+    auto decoder = singleBand(cornerWidthDB, cornerWidthDB);
+    decoder.prepare(float(rate), 512);
+    decoder.process(buffer);
+
+    const auto front = measure(buffer, 1000.0, rate);
+    const auto loudestLeak = std::max({std::abs(front[1]), std::abs(front[2]), std::abs(front[3])});
+    const auto separation = 20.0 * std::log10(std::abs(front[0]) / loudestLeak);
+    INFO("separation " << separation << "dB");
+    CHECK(std::abs(separation - 11.8) < 0.5);
 }
 
 TEST_CASE("decoder: sounds between two corners stay out of the opposite pair") {
@@ -844,9 +924,9 @@ TEST_CASE("encoder -> decoder: different frequencies in each channel") {
 TEST_CASE("encoder -> decoder: each corner keeps its level and phase") {
     const auto rate = 48000.0;
 
-    // Back right is inverted relative to the other corners.
+    // Every corner comes back with the same polarity.
     const auto corner = 2.0 * std::sqrt(2.0);
-    const std::array<double, 4> levels = {corner, corner, corner, -corner};
+    const std::array<double, 4> levels = {corner, corner, corner, corner};
 
     for (auto frequency : {100.0, 1000.0, 5000.0, 10000.0}) {
         for (auto channel = 0; channel < 4; ++channel) {

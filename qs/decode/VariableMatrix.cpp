@@ -107,7 +107,16 @@ void VariableMatrix::processBlock(AudioBuffer<float> &buffer) {
         leftFront[i] = ((1 + cf) * (lf - rf)) + ((1 + cl) * dsp::root2 * rf);
         rightFront[i] = (-(1 + cf) * (lf - rf)) + ((1 + cr) * dsp::root2 * lf);
         leftBack[i] = ((1 + cb) * (lb + rb)) - ((1 + cl) * dsp::root2 * rb);
-        rightBack[i] = ((1 + cb) * (lb + rb)) - ((1 + cr) * dsp::root2 * lb);
+
+        // The encoder shifts back left by +90 degrees and back right by -90 degrees, but both arrive here shifted by
+        // -90 degrees. Subtracting back right the other way around from back left gives it the same polarity as the
+        // other corners.
+        //
+        // QS worksheet, Wendy Carlos, 1973
+        // https://www.wendycarlos.com/surround/qschart.jpg
+        //
+        // AES preprint 904, Part II, Fig. VIII, Nishimaki and Hirano, 1972
+        rightBack[i] = ((1 + cr) * dsp::root2 * lb) - ((1 + cb) * (lb + rb));
     }
 }
 
